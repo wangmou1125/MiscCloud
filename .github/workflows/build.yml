@@ -1,3 +1,4 @@
+# 最小 CI：每次 push 与 PR 在 Windows runner 上编译 Release（不打包、不发布）。
 name: Build
 
 on:
@@ -6,6 +7,7 @@ on:
 
 jobs:
   build:
+    # WPF/WinRT 只能在 Windows 上构建；setup-dotnet 安装项目要求的 .NET 10 SDK。
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

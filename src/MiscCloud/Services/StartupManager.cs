@@ -2,11 +2,16 @@ using Microsoft.Win32;
 
 namespace MiscCloud.Services;
 
+/// <summary>
+/// 管理当前用户的 HKCU 开机自启动项（Run 值 MiscCloud，附加 --autostart）。
+/// 不写 HKLM，也不需要管理员权限。
+/// </summary>
 public static class StartupManager
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "MiscCloud";
 
+    /// <summary>只把 Run 项的非空值视为已启用，不主动验证该路径是否仍存在。</summary>
     public static bool IsEnabled()
     {
         try
@@ -20,6 +25,10 @@ public static class StartupManager
         }
     }
 
+    /// <summary>
+    /// 写入或删除 Run 值。启用时始终使用当前进程的绝对路径并用引号包住，
+    /// 避免带空格的安装路径（例如自定义安装目录）被拆分；失败只返回 false 并记日志。
+    /// </summary>
     public static bool SetEnabled(bool enabled)
     {
         try

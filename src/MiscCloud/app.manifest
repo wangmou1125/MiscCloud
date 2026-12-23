@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  app.manifest：声明 Windows 10/11 兼容性 GUID，并启用 PerMonitorV2 DPI 感知。
+  任务栏窗口的像素尺寸和命中区域依赖系统 DPI 缩放，必须是 per-monitor 级。
+-->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="1.0.0.0" name="MiscCloud.app" />
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">

@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8" ?>
+<!--
+  HelpWindow.xaml — 开启网易云音乐 SMTC 的引导窗口。
+  深色非模态对话框；步骤文案、状态提示与两个按钮由 HelpWindow.xaml.cs 更新。
+-->
 <Window x:Class="MiscCloud.HelpWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -10,6 +14,7 @@
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
         FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI">
   <Window.Resources>
+    <!-- 帮助窗口的深色按钮模板；主操作使用红色 Accent 变体。 -->
     <Style x:Key="HelpButtonStyle" TargetType="Button">
       <Setter Property="Height" Value="34" />
       <Setter Property="Padding" Value="15,0" />
@@ -50,6 +55,7 @@
     </Style>
   </Window.Resources>
 
+  <!-- 顶部图标/标题说明，中部三步指引，底部为状态文本和操作按钮。 -->
   <Border Padding="28,22,28,24">
     <StackPanel>
       <Grid>
@@ -66,6 +72,7 @@
         </StackPanel>
       </Grid>
 
+      <!-- 步骤卡片：1) 打开设置 2) 勾选 SMTC 3) 播放一首歌。 -->
       <Border Margin="0,20,0,0" Background="#242630" BorderBrush="#3A3D4A" BorderThickness="1" CornerRadius="12" Padding="17,16,17,5">
         <StackPanel>
           <Grid Margin="0,0,0,13">
@@ -107,9 +114,11 @@
       <TextBlock Margin="2,14,2,0" FontSize="11.5" LineHeight="18" TextWrapping="Wrap" Foreground="#8F95A8"
                  Text="播控信息来自 Windows 的 SMTC；歌词会用歌名和歌手查询网易云音乐的公开接口。不读取账号、歌单或听歌记录，也不需要登录。" />
 
+      <!-- 直接显示重新检测/打开网易云的结果，初始隐藏。 -->
       <TextBlock x:Name="StatusText" Margin="2,11,2,0" FontSize="12" LineHeight="19" TextWrapping="Wrap"
                  Foreground="#FFC38E" Visibility="Collapsed" />
 
+      <!-- 操作栏：打开网易云音乐、我已开启重新检测、可关闭提示。 -->
       <Grid Margin="0,19,0,0">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto" />

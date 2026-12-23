@@ -8,21 +8,30 @@ using MiscCloud.Services;
 
 namespace MiscCloud;
 
+/// <summary>
+/// 应用入口与组合根：创建并持有 SMTC、歌词、托盘和窗口，
+/// 协调单实例、任务栏重建、帮助窗口以及退出清理。
+/// </summary>
 public partial class App : Application
 {
+    // 当前登录会话内唯一的互斥体。用 Local\ 前缀保证只限制本机本会话的单实例。
     private const string InstanceMutexName = @"Local\MiscCloud.Taskbar.SingleInstance";
 
+    // 生命周期所有者的引用。_ownsMutex 用于区分“本进程拥有锁”与“已有实例在运行”。
     private Mutex? _instanceMutex;
+
     private bool _ownsMutex;
     private SmtcService? _smtc;
     private LyricsService? _lyrics;
     private TrayIconService? _tray;
     private MainWindow? _mainWindow;
     private HelpWindow? _helpWindow;
+    // 退出/重建重入保护：Window 事件是异步的，可能和用户再次操作交错。
     private bool _isExiting;
     private bool _isRecreating;
     private bool _showHelpOnStartup;
 
+    /// <summary>应用入口；所有启动异常都转成用户可读提示并写本地日志。</summary>
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -39,6 +48,10 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// 启动顺序固定为：版本检查 → 单实例互斥 → 异常处理 → 服务创建 → 事件接线 → 主窗口。
+    /// 任一服务只在 UI 线程创建；其后台等待均使用 ConfigureAwait(false) 后切回 Dispatcher。
+    /// </summary>
     private async Task StartCoreAsync(StartupEventArgs e)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100))
@@ -78,10 +91,12 @@ public partial class App : Application
         _tray.TrayVisibilityChanged += OnTrayVisibilityChanged;
 
         AppLog.Info("MiscCloud 启动");
+        // 等任务栏布局就绪后才挂载窗口，避免 Explorer 尚未创建任务栏时的空窗期。
         await CreateMainWindowAsync();
         if (_showHelpOnStartup && !_isExiting) ShowHelp();
     }
 
+    /// <summary>创建主窗口、接入 App 级事件，并交给 TaskbarContentHost 完成真正的任务栏嵌入。</summary>
     private async Task CreateMainWindowAsync()
     {
         if (_smtc is null || _lyrics is null || _isExiting) return;
@@ -121,6 +136,10 @@ public partial class App : Application
 
     private void OnSnapshotChanged(SmtcSnapshot snapshot) => _tray?.UpdateFromSnapshot(snapshot);
 
+    /// <summary>
+    /// Explorer 重建任务栏后，旧宿主会失效。先解耦旧窗口并等待布局稳定，
+    /// 再创建新窗口；_isRecreating 防止同一轮重建重复触发。
+    /// </summary>
     private async void OnTaskbarRecreationRequired(object? sender, EventArgs e)
     {
         if (_isExiting || _isRecreating || sender is not MainWindow oldWindow) return;
@@ -154,6 +173,8 @@ public partial class App : Application
 
     private void OnHelpRequested(object? sender, EventArgs e) => ShowHelp();
 
+    // 用“当前进程的可执行文件目录”定位安装位置，而不是写死路径；
+    // 该快捷键是托盘上下文的等价入口。
     private void ShowInstallFolder()
     {
         try
@@ -184,6 +205,7 @@ public partial class App : Application
         _tray.SetHidden(!_tray.IsHidden);
     }
 
+    /// <summary>单例显示帮助窗口：窗口已加载时只前置，不重复创建。</summary>
     private void ShowHelp()
     {
         if (_smtc is null || _isExiting) return;
@@ -204,12 +226,17 @@ public partial class App : Application
         window.Activate();
     }
 
+    // 兜底吞掉 UI 线程异常并留日志，避免一次未处理异常直接带崩整个任务栏组件。
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         AppLog.Error("UI 线程未处理异常", e.Exception);
         e.Handled = true;
     }
 
+    /// <summary>
+    /// 幂等退出：解除事件订阅、关闭窗口和托盘/SMTC/歌词服务、释放互斥体，
+    /// 最后调用 Shutdown。ShutdownMode=OnExplicitShutdown，不能依赖主窗口关闭自动退出。
+    /// </summary>
     private void ExitApplication()
     {
         if (_isExiting) return;
@@ -252,12 +279,14 @@ public partial class App : Application
         }
     }
 
+    // 注销/关机前主动走同一套清理路径，避免托盘图标和单实例互斥体残留。
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
         ExitApplication();
         base.OnSessionEnding(e);
     }
 
+    // OnExit 是最后一道保险：ExitApplication 已经清理时这些 Dispose 都是幂等的。
     protected override void OnExit(ExitEventArgs e)
     {
         _tray?.Dispose();

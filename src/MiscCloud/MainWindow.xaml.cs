@@ -13,6 +13,10 @@ using Microsoft.Win32;
 using Deskband11Lib.Wpf;
 using MiscCloud.Services;
 
+// MainWindow.xaml.cs
+// 任务栏播控主窗口：把 SMTC 快照同步到界面，维护歌词时钟，处理媒体命令和外观状态。
+// 真正的任务栏嵌入/重建由 TaskbarContentHost 负责；本文件只管理内容和交互。
+
 namespace MiscCloud;
 
 /// <summary>
@@ -29,6 +33,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _lyricTicker;
     private readonly Storyboard _equalizerStoryboard;
 
+    // ---- 运行时状态 ----
+    // _lockScreen 是镜像到锁屏媒体卡片的代理会话；_loopCancellation 控制后台轮询循环。
+    // _commandPending / _emptyActionBusy 用来串行化用户操作，避免重复提交媒体命令。
     private LockScreenMediaSession? _lockScreen;
     private CancellationTokenSource? _loopCancellation;
     private SmtcSnapshot _snapshot = new();
@@ -45,8 +52,9 @@ public partial class MainWindow : Window
     private string? _lyricsTrackKey;
     private int _currentLyricIndex = int.MinValue;
 
-    // NetEase's built-in SMTC does not report a timeline. This local clock advances the
-    // lyrics from the moment playback was observed; the SMTC timeline wins when present.
+    // ---- 歌词时钟 ----
+    // _clockBase 是 _clockAnchor 这一刻的播放位置。没有精确位置时按真实经过时间外推；
+    // 有 SMTC 时间轴或 elog 位置时，每个快照都会重新锚定，因此点击歌词跳转也能立即跟上。
     private string? _clockTrackKey;
     private TimeSpan _clockBase;
     private DateTimeOffset _clockAnchor;
@@ -58,6 +66,10 @@ public partial class MainWindow : Window
     public event EventHandler? TaskbarRecreationRequired;
     public event Action<SmtcSnapshot>? SnapshotChanged;
 
+    /// <summary>
+    /// 构造任务栏界面并建立定时器、锁屏代理和任务栏宿主。
+    /// 锁屏代理必须在窗口被重设父级前取得普通顶层 HWND，故先于 _host 创建。
+    /// </summary>
     public MainWindow(SmtcService smtc, LyricsService lyrics)
     {
         _smtc = smtc;
@@ -95,6 +107,7 @@ public partial class MainWindow : Window
         _host.TaskbarEdgeChanged += (_, _) =>
             AppLog.Info($"任务栏位置已更新：{_host.TaskbarEdge}，垂直={_host.IsTaskbarVertical}");
 
+        // 播放命令失败时显示 2.5 秒反馈徽标，随后恢复均衡器/歌词的常态显示。
         _feedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
         _feedbackTimer.Tick += (_, _) =>
         {
@@ -103,16 +116,19 @@ public partial class MainWindow : Window
             if (!_isClosed) UpdatePlaybackChrome(_snapshot.IsPlaying);
         };
 
+        // 歌词定位本身是 O(log n) 二分查找；只有行号变化才会真正改 UI。
         _lyricTicker = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
         _lyricTicker.Tick += (_, _) =>
         {
             if (!_isClosed) RenderCurrentLyric();
         };
 
+        // 均衡器动画只构建一次，播放/暂停/反馈显示时再启停，避免重置相位。
         _equalizerStoryboard = BuildEqualizerStoryboard();
         Loaded += OnLoaded;
     }
 
+    /// <summary>等待任务栏布局稳定后，把窗口作为子窗口挂到通知区域左侧。</summary>
     public async Task PrepareTaskbarContentAsync()
     {
         await _host.AttachWhenLayoutReadyAsync();
@@ -154,6 +170,7 @@ public partial class MainWindow : Window
         Resources["EqualizerBrush"] = FrozenBrush(light ? Color.FromRgb(214, 28, 57) : Color.FromRgb(255, 104, 122));
     }
 
+    // 冻结画刷可以在 UI 线程之外安全共享，并减少 WPF 的变更通知开销。
     private static SolidColorBrush FrozenBrush(Color color)
     {
         var brush = new SolidColorBrush(color);
@@ -161,6 +178,7 @@ public partial class MainWindow : Window
         return brush;
     }
 
+    // 系统主题/强调色变化可能来自其他线程，统一切回 UI 线程后重新取任务栏浅色/深色主题。
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
         if (_isClosed) return;
@@ -170,6 +188,8 @@ public partial class MainWindow : Window
         }));
     }
 
+    // 锁屏/解锁时同步锁屏代理会话。SessionSwitch 是全局 .NET 事件，
+    // 这里只派发到 UI 线程，所有 SystemMediaTransportControls 调用都在该线程完成。
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
     {
         if (_isClosed) return;
@@ -186,6 +206,7 @@ public partial class MainWindow : Window
         }
     }
 
+    // 挂载后只初始化一次：订阅系统事件、启动歌词 ticker，并启动 SMTC 轮询循环。
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         if (_loopCancellation is not null || _isClosed) return;
@@ -199,6 +220,10 @@ public partial class MainWindow : Window
 
     }
 
+    /// <summary>
+    /// 后台轮询循环。播放时 400 ms 一次，空闲时 800 ms 一次；
+    /// 每次快照都通过 Dispatcher 切回 UI 线程再应用（读取到的对象来自 WinRT 线程池）。
+    /// </summary>
     private async Task PollLoopAsync(CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
@@ -251,6 +276,10 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 所有可视状态都通过这里更新：播放器/空状态、标题、封面、按钮字形、歌词、锁屏代理。
+    /// 调用方保证在 UI 线程执行。
+    /// </summary>
     private void ApplySnapshot(SmtcSnapshot snapshot)
     {
         if (_isClosed) return;
@@ -290,6 +319,7 @@ public partial class MainWindow : Window
         SnapshotChanged?.Invoke(snapshot);
     }
 
+    // 锁屏按钮回调来自系统；切回 UI 线程后复用普通播控命令路径。
     private void OnLockScreenAction(SmtcAction action)
     {
         if (_isClosed) return;
@@ -299,11 +329,16 @@ public partial class MainWindow : Window
         }));
     }
 
+    // 歌手文本单独更新，避免每次快照都重建标题文本的绑定/可访问性信息。
     private void UpdateTrackText()
     {
         ArtistText.Text = _snapshot.HasTrack ? _snapshot.Artist : string.Empty;
     }
 
+    /// <summary>
+    /// 选择歌词位置来源，优先级：SMTC 时间轴 &gt; elog 真实位置 &gt; 本地线性外推。
+    /// 精确来源每次都会重置锚点；只有估算模式才根据播放/暂停状态手动停走。
+    /// </summary>
     private void UpdatePlaybackClock(SmtcSnapshot snapshot)
     {
         var now = snapshot.ObservedAt;
@@ -348,6 +383,7 @@ public partial class MainWindow : Window
         _clockPlaying = snapshot.IsPlaying;
     }
 
+    /// <summary>按当前播放状态，从最近锚点线性推算歌词位置；负值钳到零。</summary>
     private TimeSpan EstimatePosition(DateTimeOffset now)
     {
         var position = _clockBase;
@@ -355,6 +391,10 @@ public partial class MainWindow : Window
         return position < TimeSpan.Zero ? TimeSpan.Zero : position;
     }
 
+    /// <summary>
+    /// 换歌时取消除旧查询，并异步加载匹配歌词；TrackKey 相同则直接复用当前文档。
+    /// 取消令牌可以防止较慢的旧请求在换歌后才返回并污染界面。
+    /// </summary>
     private void UpdateLyricsForSnapshot(SmtcSnapshot snapshot)
     {
         if (!snapshot.HasTrack)
@@ -384,6 +424,7 @@ public partial class MainWindow : Window
         _ = LoadLyricsAsync(snapshot.Title, snapshot.Artist, snapshot.TrackKey, cancellation.Token);
     }
 
+    // 取消并释放当前歌词查询；释放后调用方需要把 _lyricsCancellation 设为 null。
     private void CancelLyricsLoad()
     {
         _lyricsCancellation?.Cancel();
@@ -391,6 +432,7 @@ public partial class MainWindow : Window
         _lyricsCancellation = null;
     }
 
+    /// <summary>后台加载歌词文档，回到 UI 线程前再次检查取消/当前曲目，避免竞态。</summary>
     private async Task LoadLyricsAsync(string title, string artist, string trackKey, CancellationToken cancellationToken)
     {
         try
@@ -428,12 +470,17 @@ public partial class MainWindow : Window
         }
     }
 
+    // 无同步歌词时让歌词列宽度归零，把空间还给曲目列；同时隐藏整个面板。
     private void SetLyricsPanelVisible(bool visible)
     {
         LyricPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         LyricColumn.Width = visible ? new GridLength(1.15, GridUnitType.Star) : new GridLength(0);
     }
 
+    /// <summary>
+    /// 用当前估算/精确位置匹配 LRC 当前句并更新“当前 / 下一句”。
+    /// 位置按时长取模（安全循环），并提前 140 ms 切换，抵消 ticker 轮询带来的感知延迟。
+    /// </summary>
     private void RenderCurrentLyric(bool force = false)
     {
         var document = _lyricsDocument;
@@ -481,6 +528,7 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>在按时间升序排列的歌词里做二分查找，返回最后一条 Time &lt;= position 的下标（没有则 -1）。</summary>
     private static int FindLyricLine(IReadOnlyList<LyricLine> lines, TimeSpan position)
     {
         var low = 0;
@@ -502,6 +550,7 @@ public partial class MainWindow : Window
         return result;
     }
 
+    // 操作失败的短提示经由 LiveRegion 主动通知屏幕阅读器；计时结束后恢复均衡器。
     private void ShowFeedback(string text)
     {
         _feedbackText = text;
@@ -518,6 +567,7 @@ public partial class MainWindow : Window
         peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
+    /// <summary>没有可播控曲目时，根据“无会话/无进程/错误/不支持”选择差异化引导文案与动作。</summary>
     private void ConfigureEmptyState(SmtcSnapshot snapshot)
     {
         var running = snapshot.NetEaseProcessRunning;
@@ -552,6 +602,7 @@ public partial class MainWindow : Window
         }
     }
 
+    // 空状态右下的操作按钮；文案和自动化名称一起更新，保证 UI Automation 可读。
     private void SetEmptyAction(string text, bool visible)
     {
         EmptyActionText.Text = text;
@@ -560,6 +611,7 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(EmptyActionButton, text);
     }
 
+    // 仅当有曲目且没有待处理命令时，才按 SMTC 报告的能力启用按钮。
     private void UpdateControlAvailability()
     {
         var has = _snapshot.HasTrack && !_commandPending;
@@ -568,6 +620,7 @@ public partial class MainWindow : Window
         PlayPauseButton.IsEnabled = has && _snapshot.CanTogglePlayPause;
     }
 
+    // 封面引用经常被新快照复用；只有 TrackKey 或字节数组引用变化才重新解码位图。
     private void UpdateCover(SmtcSnapshot snapshot)
     {
         if (string.Equals(_lastRenderedTrackKey, snapshot.TrackKey, StringComparison.Ordinal)
@@ -581,6 +634,7 @@ public partial class MainWindow : Window
             : null;
     }
 
+    // 曲目消失时同时丢掉缓存引用，避免下次同曲目错误命中旧图。
     private void ClearCover()
     {
         _lastRenderedTrackKey = null;
@@ -588,6 +642,7 @@ public partial class MainWindow : Window
         CoverBrush.ImageSource = null;
     }
 
+    // 在内存流上 OnLoad 解码并冻结，避免依赖已经关闭的流；坏图只记录警告而非崩溃。
     private static BitmapImage? TryCreateBitmap(byte[] bytes)
     {
         try
@@ -608,6 +663,7 @@ public partial class MainWindow : Window
         }
     }
 
+    // 三根竖条用不同时长/延迟的正弦缩放循环，构成“活着”的律动感。
     private Storyboard BuildEqualizerStoryboard()
     {
         var storyboard = new Storyboard();
@@ -637,6 +693,7 @@ public partial class MainWindow : Window
         return storyboard;
     }
 
+    /// <summary>统一切换均衡器/反馈徽标的可见性，并按播放状态启动或停止动画。</summary>
     private void UpdatePlaybackChrome(bool playing)
     {
         var hasFeedback = _feedbackText is not null;
@@ -661,12 +718,14 @@ public partial class MainWindow : Window
         }
     }
 
+    // 三个媒体按钮都走同一个串行命令入口，_commandPending 防止连续重入。
     private async void Previous_Click(object sender, RoutedEventArgs e) => await RunCommandAsync(SmtcAction.Previous);
 
     private async void Next_Click(object sender, RoutedEventArgs e) => await RunCommandAsync(SmtcAction.Next);
 
     private async void PlayPause_Click(object sender, RoutedEventArgs e) => await RunCommandAsync(SmtcAction.PlayPause);
 
+    /// <summary>发送媒体命令并立即轮询刷新界面；命令失败时展示短反馈。</summary>
     private async Task RunCommandAsync(SmtcAction action)
     {
         if (_commandPending || _isClosed || !_snapshot.HasTrack) return;
@@ -707,6 +766,7 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>丢弃旧的 SMTC manager 并重建会话；托盘/右键菜单和空状态“重试”共用。</summary>
     public async Task ReconnectAsync()
     {
         if (_emptyActionBusy || _isClosed) return;
@@ -728,6 +788,7 @@ public partial class MainWindow : Window
         }
     }
 
+    // 空状态按钮的含义由当前状态决定：错误重试 / 未开启 SMTC 看帮助 / 未启动网易云时启动它。
     private async void EmptyAction_Click(object sender, RoutedEventArgs e)
     {
         if (_isClosed) return;
@@ -755,6 +816,7 @@ public partial class MainWindow : Window
         }
     }
 
+    // 右键菜单与可点击区域只负责提升对应的事件，由 App 统一协调其他窗口。
     private void OpenTrack_Click(object sender, RoutedEventArgs e)
         => NetEaseLauncher.OpenOrActivate();
 
@@ -775,6 +837,7 @@ public partial class MainWindow : Window
         TrayVisibilityMenuItem.Header = hidden ? "显示托盘图标" : "隐藏托盘图标";
     }
 
+    // 任务栏变窄时逐级收起次要信息：先隐藏封面之外的元数据/操作边距，再隐藏歌手与说明文案。
     private void Root_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         var width = e.NewSize.Width;
@@ -792,6 +855,7 @@ public partial class MainWindow : Window
         StopRuntime();
     }
 
+    /// <summary>幂等释放事件订阅、定时器、取消令牌、锁屏代理和任务栏宿主，保留 WPF 控件本身。</summary>
     private void StopRuntime()
     {
         if (_runtimeStopped) return;
@@ -817,6 +881,7 @@ public partial class MainWindow : Window
         _host.Dispose();
     }
 
+    // 窗口被外部关闭（包括任务栏重建）时兜底清理；StopRuntime 可以安全重复调用。
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true;

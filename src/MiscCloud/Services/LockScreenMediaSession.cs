@@ -17,6 +17,7 @@ namespace MiscCloud.Services;
 /// </summary>
 public sealed class LockScreenMediaSession : IDisposable
 {
+    // 创建后归属 UI Dispatcher；所有 SMTC 属性、封面和按钮事件都在该线程上处理。
     private readonly SystemMediaTransportControls _controls;
     private readonly Dispatcher _dispatcher;
     private bool _active;
@@ -26,12 +27,17 @@ public sealed class LockScreenMediaSession : IDisposable
     private InMemoryRandomAccessStream? _thumbnailStream;
     private int _thumbnailGeneration;
 
+    // ---- 锁屏状态机 ----
+    // _locked: 当前在安全锁屏；_signalAsPlaying: 对外声称 Playing（为了唤起或保活卡片）；
+    // _presenceLoop 只在一个锁屏暂停阶段存在，解锁、恢复播放或换歌都先取消它。
     private bool _locked;
     private bool _signalAsPlaying;
     private CancellationTokenSource? _presenceLoop;
     private SmtcSnapshot? _lastSnapshot;
 
+    // Windows 要实际观察 Playing 一段时间才会建立锁屏卡片，所以首轮唤醒不是瞬时脉冲。
     private static readonly TimeSpan WakeHold = TimeSpan.FromMilliseconds(1200);
+    // Paused 卡片约 5 秒会超时收起；早于超时的最后时刻再做一次同帧 Playing→Paused 刷新。
     private static readonly TimeSpan PresenceSpacing = TimeSpan.FromMilliseconds(2500);
 
     public event Action<SmtcAction>? ActionRequested;
@@ -77,6 +83,10 @@ public sealed class LockScreenMediaSession : IDisposable
             Hide();
     }
 
+    /// <summary>
+    /// 每个 SMTC 快照经 UI 线程送来：没有曲目则隐藏；播放中在锁屏保持代理；
+    /// 锁屏暂停则启动或继续保活循环；桌面暂停只显示普通 paused 代理。
+    /// </summary>
     public void Update(SmtcSnapshot snapshot)
     {
         if (_disposed) return;
@@ -125,6 +135,7 @@ public sealed class LockScreenMediaSession : IDisposable
         ShowPaused(snapshot, signalAsPlaying: false);
     }
 
+    // 进入锁屏暂停分支时调用：先以 Playing 维持 WakeHold 建卡，再切回 Paused 并进入保活脉冲循环。
     private void StartLockedPresence(SmtcSnapshot snapshot)
     {
         CancelPresenceLoop();
@@ -152,6 +163,8 @@ public sealed class LockScreenMediaSession : IDisposable
         ShowPaused(snapshot, signalAsPlaying: false);
     }
 
+    // 后台保活循环；每个 await 后都重新检查取消令牌、锁屏状态和最新快照，
+    // 防止用户在等待期间恢复播放或解锁后还继续发状态。
     private async Task RunLockedPresenceAsync(CancellationToken token)
     {
         try
@@ -183,6 +196,7 @@ public sealed class LockScreenMediaSession : IDisposable
         }
     }
 
+    // 取消并释放保活循环，同时清掉“声称 Playing”的标记；对空值可重复调用。
     private void CancelPresenceLoop()
     {
         var loop = _presenceLoop;
@@ -193,6 +207,10 @@ public sealed class LockScreenMediaSession : IDisposable
         loop.Dispose();
     }
 
+    /// <summary>
+    /// 将代理会话更新为当前曲目并支持按钮。真正可见的状态由 signalAsPlaying 决定：
+    /// true 时设置 Playing 以通过系统可见性检查，false 时显示 Paused 的实心播放三角。
+    /// </summary>
     private void ShowPaused(SmtcSnapshot snapshot, bool signalAsPlaying)
     {
         try
@@ -268,6 +286,8 @@ public sealed class LockScreenMediaSession : IDisposable
         }
     }
 
+    // 将封面字节写入内存流并设置为锁屏缩略图；generation 防止换歌后旧异步任务覆盖新封面。
+    // 成功后保留内存流引用直到下一次替换或隐藏，因为系统可能异步读取它。
     private async Task ApplyThumbnailAsync(byte[] bytes, string trackKey, int generation)
     {
         InMemoryRandomAccessStream? stream = null;
@@ -303,6 +323,7 @@ public sealed class LockScreenMediaSession : IDisposable
         }
     }
 
+    // 清空缩略图并释放上一次的 InMemoryRandomAccessStream。
     private void ClearThumbnail()
     {
         _controls.DisplayUpdater.Thumbnail = null;
@@ -310,6 +331,7 @@ public sealed class LockScreenMediaSession : IDisposable
         _thumbnailStream = null;
     }
 
+    // 主动停用代理（IsEnabled=false）让系统回到网易云自己的 SMTC 会话，并释放缩略图。
     private void Hide()
     {
         if (!_active) return;
@@ -331,8 +353,8 @@ public sealed class LockScreenMediaSession : IDisposable
         AppLog.Info("锁屏桥接：恢复使用网易云音乐自己的媒体会话");
     }
 
-    private void OnButtonPressed(SystemMediaTransportControls sender, SystemMediaTransportControlsButtonPressedEventArgs args)
-    {
+    // 锁屏卡片上的播放/暂停都映射为单个 PlayPause，由播放器当前状态决定真实动作。
+    private void OnButtonPressed(SystemMediaTransportControls sender, SystemMediaTransportControlsButtonPressedEventArgs args)    {
         if (_disposed) return;
         SmtcAction? action = args.Button switch
         {
@@ -345,6 +367,7 @@ public sealed class LockScreenMediaSession : IDisposable
         if (action is { } requested) ActionRequested?.Invoke(requested);
     }
 
+    /// <summary>退订系统按钮事件、取消保活并停用代理；SMTC interop 对象本身不由这里释放。</summary>
     public void Dispose()
     {
         if (_disposed) return;

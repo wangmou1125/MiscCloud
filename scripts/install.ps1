@@ -1,4 +1,22 @@
-﻿[CmdletBinding()]
+﻿<#
+.SYNOPSIS
+  安装或更新 MiscCloud 到当前用户指定的文件夹。
+.DESCRIPTION
+  可在解压的发布包 scripts 目录中运行，也可在已安装目录里重新运行以更换位置。
+  处理内容：识别轻量/自包含版、选择并校验安装目录、结束旧进程、复制程序和脚本、
+  创建开始菜单快捷方式、保留/开启自启动、写卸载登记、清理旧安装目录。
+.PARAMETER InstallDir
+  目标文件夹；不传且不是 -NoPrompt 时会弹出文件夹选择器。
+.PARAMETER AutoStart
+  写入当前用户 Run 值，登录后带 --autostart 启动。
+.PARAMETER SelfContained
+  从发布包安装时强制选自带 .NET 的版本（否则自动检测 .NET 10 Desktop Runtime）。
+.PARAMETER NoLaunch
+  安装后不自动启动 MiscCloud。
+.PARAMETER NoPrompt
+  不弹选择器，直接采用建议/默认目录（用于脚本化安装）。
+#>
+[CmdletBinding()]
 param(
     [string]$InstallDir,
     [switch]$AutoStart,
@@ -8,6 +26,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# ---- 路径与注册表位置 ----
 $scriptDir = $PSScriptRoot
 $root = Split-Path -Parent $scriptDir
 $dist = Join-Path $root 'dist'
@@ -19,6 +39,7 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $defaultDir = Join-Path $env:LOCALAPPDATA 'Programs\MiscCloud'
 $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
 
+# 读取注册表字符串；键/值不存在或读取失败时统一返回空。
 function Get-RegString([string]$path, [string]$name) {
     try {
         $p = Get-ItemProperty -Path $path -Name $name -ErrorAction Stop
@@ -26,6 +47,8 @@ function Get-RegString([string]$path, [string]$name) {
     } catch { return $null }
 }
 
+# 优先用 WinForms FolderBrowserDialog 选目录；无图形环境时退回 Read-Host。
+# 返回空表示用户取消，调用脚本会以 exit 0 退出。
 function Select-InstallDirectory([string]$start) {
     try {
         Add-Type -AssemblyName System.Windows.Forms
@@ -50,6 +73,7 @@ function Select-InstallDirectory([string]$start) {
     }
 }
 
+# 记住上次安装位置（新版来自设置，旧版来自卸载登记）；供改目录时建议目录和清理旧目录。
 $previousDir = Get-RegString $settingsKey 'InstallDir'
 if ([string]::IsNullOrWhiteSpace($previousDir)) { $previousDir = Get-RegString $uninstallKey 'InstallLocation' }
 if ([string]::IsNullOrWhiteSpace($previousDir) -and (Test-Path -LiteralPath (Join-Path $defaultDir 'MiscCloud.exe'))) {
@@ -58,6 +82,7 @@ if ([string]::IsNullOrWhiteSpace($previousDir) -and (Test-Path -LiteralPath (Joi
 
 # Works both from the extracted release package (scripts + dist) and from the
 # installed folder (where MiscCloud.exe sits next to this script).
+# 发布包模式：dist 下有两个 exe；否则视为已安装目录中的重装/移动。
 $packageMode = (Test-Path -LiteralPath $light) -and (Test-Path -LiteralPath $full)
 if ($packageMode) {
     $hasDotnet10 = $false
@@ -77,6 +102,7 @@ if ($packageMode) {
     throw '找不到 MiscCloud 的程序文件。请在发布包的 scripts 文件夹中运行本脚本，或在已安装文件夹中运行。'
 }
 
+# ---- 决定目标目录；-NoPrompt 时不交互，直接使用建议的目录 ----
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     $suggested = if (-not [string]::IsNullOrWhiteSpace($previousDir)) { $previousDir } else { $defaultDir }
     if ($NoPrompt) {
@@ -90,6 +116,7 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     }
 }
 
+# ---- 目录规范化与安全校验：禁止直接装到盘符根、系统目录或用户主目录 ----
 $InstallDir = [Environment]::ExpandEnvironmentVariables($InstallDir).Trim()
 if (-not [System.IO.Path]::IsPathRooted($InstallDir)) { $InstallDir = Join-Path (Get-Location).Path $InstallDir }
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
@@ -104,6 +131,7 @@ foreach ($f in $forbidden) {
     }
 }
 
+# ---- 结束正在运行的旧实例，再复制当前版本与安装/卸载辅助脚本 ----
 New-Item -ItemType Directory -Force -Path $destDir | Out-Null
 
 Get-Process -Name MiscCloud -ErrorAction SilentlyContinue | ForEach-Object {
@@ -128,6 +156,7 @@ foreach ($name in $aux) {
     Copy-Item -LiteralPath $from -Destination $to -Force
 }
 
+# ---- 开始菜单快捷方式（指向新 exe，工作目录为安装目录） ----
 $programs = [Environment]::GetFolderPath('Programs')
 $shortcutPath = Join-Path $programs 'MiscCloud.lnk'
 $shell = New-Object -ComObject WScript.Shell
@@ -138,6 +167,7 @@ $shortcut.Description = 'MiscCloud - 网易云音乐任务栏播控'
 $shortcut.IconLocation = ($dest + ',0')
 $shortcut.Save()
 
+# 如果原来已开机启动（自动更新时）或本次传了 -AutoStart，就用新路径刷新 Run 值。
 $existing = Get-ItemProperty -Path $runKey -Name MiscCloud -ErrorAction SilentlyContinue
 if ($AutoStart -or $null -ne $existing) {
     Set-ItemProperty -Path $runKey -Name MiscCloud -Value ('"' + $dest + '" --autostart')
@@ -147,6 +177,7 @@ if ($AutoStart -or $null -ne $existing) {
 New-Item -Path $settingsKey -Force | Out-Null
 Set-ItemProperty -Path $settingsKey -Name InstallDir -Value $destDir
 
+# ---- 写“应用和功能”卸载登记：显示版本、图标、卸载/静默卸载命令等 ----
 $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $uninstallScript = Join-Path $destDir 'uninstall.ps1'
 $uninstallCommand = '"' + $psExe + '" -NoProfile -ExecutionPolicy Bypass -File "' + $uninstallScript + '"'
@@ -191,6 +222,7 @@ if (-not [string]::IsNullOrWhiteSpace($previousDir)) {
     }
 }
 
+# ---- 安装完成，除非 -NoLaunch，否则启动新版本 ----
 if (-not $NoLaunch) {
     Start-Process -FilePath $dest -WorkingDirectory $destDir
 }

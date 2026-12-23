@@ -14,12 +14,19 @@ namespace MiscCloud.Services;
 /// </summary>
 public sealed class NetEaseElogPositionTracker
 {
+    // ---- 增量读取状态 ----
+    // _offset 是已经消费的字节数；-1 表示尚未初始化。_pending 保存截在半个行中间的字节。
+    // 日志按字节替换编码，因此换行也要用 _encodedNewline（解码为 0x0A 的那个编码字节）识别。
     private readonly string _path;
     private readonly byte[] _decodeTable = BuildDecodeTable();
     private readonly byte _encodedNewline;
     private long _offset = -1;
     private byte[] _pending = Array.Empty<byte>();
 
+    // ---- 位置锚点 ----
+    // 最近一次可确认的位置：_anchorSeconds 是在 _anchorTickMs 这一刻的位置（秒）。
+    // _playing 时用系统 uptime（Environment.TickCount64，与日志前缀的高精度 tick 同一时基）外推。
+    // _ended 表示已读到播放结束，_songId 用于区分“同曲重载”和“真正换歌”。
     private bool _hasState;
     private bool _playing;
     private bool _ended;
@@ -40,6 +47,7 @@ public sealed class NetEaseElogPositionTracker
         _encodedNewline = FindEncodedNewline();
     }
 
+    /// <summary>仅表示 elog 文件能否被看到；不代表当前已有可信的位置锚点。</summary>
     public bool IsAvailable
     {
         get
@@ -72,6 +80,10 @@ public sealed class NetEaseElogPositionTracker
         return true;
     }
 
+    /// <summary>
+    /// 从上次读取的位置继续读增量；若文件被清空/换新（变短）则丢弃旧状态重新回放。
+    /// 用 FileShare.ReadWrite | Delete 打开，避免与网易云的日志写入互相锁住。
+    /// </summary>
     private bool ReadNewData()
     {
         try
@@ -124,6 +136,7 @@ public sealed class NetEaseElogPositionTracker
         }
     }
 
+    // 清空增量读取游标和所有位置锚点；日志被截断、exitApp 或文件暂时消失时调用。
     private void ResetReading()
     {
         _offset = -1;
@@ -137,6 +150,8 @@ public sealed class NetEaseElogPositionTracker
         _anchoredSinceSwitch = false;
     }
 
+    // 只把编码字节拼到 _pending，按“解码后为换行”的字节切开完整行；
+    // 末尾不完整的一行留到下次，避免把多字节 UTF-8 字符截断后误解析。
     private void ProcessEncodedBytes(byte[] chunk)
     {
         var combined = _pending.Length == 0 ? chunk : Concat(_pending, chunk);
@@ -163,6 +178,7 @@ public sealed class NetEaseElogPositionTracker
         return result;
     }
 
+    // 按预计算表逐字节还原，然后按 UTF-8 解码；日志里允许个别无效字节，Encoding 会替换而不是抛错。
     private string Decode(byte[] bytes)
     {
         var mapped = new byte[bytes.Length];
@@ -170,6 +186,7 @@ public sealed class NetEaseElogPositionTracker
         return Encoding.UTF8.GetString(mapped);
     }
 
+    // 逐行处理，去掉可能是首行的 BOM 和换行残留的 CR；不影响后续解析。
     private void ProcessDecodedText(string text)
     {
         foreach (var raw in text.Split('\n'))
@@ -180,6 +197,11 @@ public sealed class NetEaseElogPositionTracker
         }
     }
 
+    /// <summary>
+    /// 只关心 【playing】/【app】 两类行。先读高精度 tick，再按事件更新位置锚点。
+    /// 事件顺序与含义——native播放state(1=播放，2=暂停)、setPlayingPosition(seek)、
+    /// native播放资源load完成（换歌起点）、native播放结束、exitApp。
+    /// </summary>
     private void ProcessLine(string line)
     {
         if (!line.Contains("【playing】", StringComparison.Ordinal) && !line.Contains("【app】", StringComparison.Ordinal))
@@ -244,6 +266,7 @@ public sealed class NetEaseElogPositionTracker
         }
     }
 
+    // 把旧锚点按实际经过时长推进到 tick，然后重用为新的锚点时刻；暂停时调用方不改 _playing。
     private void AdvanceTo(long tick)
     {
         var elapsed = (tick - _anchorTickMs) / 1000.0;
@@ -251,6 +274,8 @@ public sealed class NetEaseElogPositionTracker
         _anchorTickMs = tick;
     }
 
+    // 行首形如 [pid:tid:MMDD/HHmmss:<uptimeMs>:INFO:file(line)]；第 4 段是事件发生时的
+    // GetTickCount64 毫秒数。用它而不是秒级时间戳，可以得到毫秒级锚点。
     private static bool TryReadTick(string line, out long tick)
     {
         tick = 0;
@@ -261,6 +286,8 @@ public sealed class NetEaseElogPositionTracker
         return parts.Length >= 4 && long.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out tick);
     }
 
+    // 以下三个解析器都只按字面标记向后扫数字，不依赖完整 JSON——日志行里可能带
+    // 很大的 musicurl JSON；解析位置只需几个固定的 ASCII/中文标记。
     private static int? ReadIntAfter(string line, string marker)
     {
         var index = line.IndexOf(marker, StringComparison.Ordinal);
@@ -283,6 +310,7 @@ public sealed class NetEaseElogPositionTracker
         return double.TryParse(line.AsSpan(start, index - start), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : null;
     }
 
+    // 从 load 事件 JSON 中取 songId；缺失也不致命，只是无法识别同曲重载。
     private static string? ReadSongId(string line)
     {
         const string marker = "\"songId\":\"";
@@ -294,6 +322,7 @@ public sealed class NetEaseElogPositionTracker
         return index > start ? line.Substring(start, index - start) : null;
     }
 
+    // 日志的字节映射不是恒等映射，所以不能直接搜 (byte)'\n'；这里反查真正的编码字节。
     private static byte FindEncodedNewline()
     {
         var table = BuildDecodeTable();
@@ -302,6 +331,10 @@ public sealed class NetEaseElogPositionTracker
         return (byte)'\n';
     }
 
+    /// <summary>
+    /// 网易云 cloudmusic.elog 的逐字节代换解码表。算法和事件语义参考 MIT 许可的
+    /// netease-cloudmusic-detector（见 THIRD-PARTY-NOTICES.md）；仅在本机内存解码。
+    /// </summary>
     private static byte[] BuildDecodeTable()
     {
         var table = new byte[256];

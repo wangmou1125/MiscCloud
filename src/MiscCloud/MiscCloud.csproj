@@ -1,11 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- 单个 WPF 可执行项目：WinExe 无控制台窗口，x64 单文件发布；目标系统为 Windows 11 24H2+。 -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <!-- TFM 中的 26100 对应 Windows 11 24H2 的 SDK 版本，也是程序启动时的最低版本检查。 -->
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.26100.0</TargetPlatformMinVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- WPF 做透明任务栏界面；仅托盘服务使用 WinForms 的 NotifyIcon，下面移除全局 using 避免命名冲突。 -->
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>MiscCloud</AssemblyName>
@@ -15,6 +18,7 @@
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
+    <!-- 版本号会由 install.ps1 读取并写入卸载登记的 DisplayVersion。 -->
     <Version>1.0.0</Version>
     <AssemblyTitle>MiscCloud 网易云音乐任务栏播控</AssemblyTitle>
     <Product>MiscCloud</Product>
@@ -22,6 +26,7 @@
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
+  <!-- Deskband11Lib 负责把 WPF 内容嵌入任务栏并计算通知区前的可用位置（MIT）。 -->
   <ItemGroup>
     <PackageReference Include="Deskband11Lib.Wpf" Version="1.6.2" />
   </ItemGroup>
@@ -32,6 +37,7 @@
     <Using Remove="System.Drawing" />
   </ItemGroup>
 
+  <!-- 图标同时作为应用程序图标、帮助窗口图标和托盘图标资源嵌入。 -->
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\app.png" />

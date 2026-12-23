@@ -4,7 +4,10 @@ using Microsoft.Win32;
 
 namespace MiscCloud.Services;
 
-/// <summary>System-tray icon and its small menu. Runs on the WPF UI thread.</summary>
+/// <summary>
+/// 通知区域图标与右键菜单。WinForms NotifyIcon 在 WPF UI 线程创建；
+/// 隐藏状态写入 HKCU\Software\MiscCloud（DWORD：TrayIconHidden）。
+/// </summary>
 public sealed class TrayIconService : IDisposable
 {
     private const string SettingsKeyPath = @"Software\MiscCloud";
@@ -15,6 +18,7 @@ public sealed class TrayIconService : IDisposable
     private readonly ToolStripMenuItem _autoStartItem;
     private bool _disposed;
 
+    // 服务本身不直接操作其他窗口/服务，只通过事件交给 App 协调。
     public event EventHandler? OpenNetEaseRequested;
     public event EventHandler? RefreshRequested;
     public event EventHandler? ShowInstallFolderRequested;
@@ -25,6 +29,7 @@ public sealed class TrayIconService : IDisposable
     /// <summary>True while the user has hidden the notification-area icon.</summary>
     public bool IsHidden { get; private set; }
 
+    /// <summary>创建通知图标和菜单；读取上次的隐藏偏好，菜单项顺序固定。</summary>
     public TrayIconService()
     {
         var icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath ?? string.Empty) ?? SystemIcons.Application;
@@ -49,6 +54,7 @@ public sealed class TrayIconService : IDisposable
         var helpItem = new ToolStripMenuItem("SMTC 开启方法…");
         helpItem.Click += (_, _) => HelpRequested?.Invoke(this, EventArgs.Empty);
 
+        // 隐藏后只能通过任务栏播控的右键菜单恢复，因此菜单提示要写清恢复入口。
         var hideTrayItem = new ToolStripMenuItem("隐藏托盘图标")
         {
             ToolTipText = "隐藏后可在任务栏播控上右键选择“显示托盘图标”恢复",
@@ -79,6 +85,7 @@ public sealed class TrayIconService : IDisposable
         _notifyIcon.DoubleClick += (_, _) => RefreshRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>把通知图标提示文字更新为“♪ 歌名 — 歌手”，截到 Vista 后的 63 字符上限。</summary>
     public void UpdateFromSnapshot(SmtcSnapshot snapshot)
     {
         if (_disposed) return;
@@ -89,7 +96,7 @@ public sealed class TrayIconService : IDisposable
         _notifyIcon.Text = text;
     }
 
-    /// <summary>Hides or restores this notification-area icon and remembers the choice.</summary>
+    /// <summary>隐藏或恢复通知图标，并持久化选择；随后由 App 同步任务栏菜单的标题。</summary>
     public void SetHidden(bool hidden)
     {
         if (_disposed || IsHidden == hidden) return;
@@ -102,6 +109,7 @@ public sealed class TrayIconService : IDisposable
             : "已显示托盘图标");
     }
 
+    // 注册表读取失败时默认显示图标（更安全，用户可以重新找到入口）。
     private static bool ReadHiddenSetting()
     {
         try
@@ -115,6 +123,7 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
+    // 写入失败只记录日志；下次启动会退回默认显示，不会丢功能。
     private static void WriteHiddenSetting(bool hidden)
     {
         try
@@ -128,6 +137,7 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
+    // 勾选状态以实际注册表结果为准；失败时用气泡提示并恢复菜单勾选。
     private void ToggleAutoStart()
     {
         var next = !StartupManager.IsEnabled();
@@ -142,6 +152,7 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
+    /// <summary>从通知区域移除图标并释放 ContextMenuStrip；可安全重复调用。</summary>
     public void Dispose()
     {
         if (_disposed) return;

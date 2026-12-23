@@ -1,9 +1,18 @@
+﻿<#
+.SYNOPSIS
+  从代码生成 MiscCloud 的应用图标资源。
+.DESCRIPTION
+  用 System.Drawing 画 256×256 的圆角红色渐变底、白色云朵与播放三角，
+  缩放成 16~256 的多帧 PNG；app.png 用最大帧，app.ico 是 PNG 帧的 ICO 容器。
+  仅在需要修改图标设计时运行，生成结果覆盖 src\MiscCloud\Assets。
+#>
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $assets = Join-Path $root 'src\MiscCloud\Assets'
 New-Item -ItemType Directory -Force -Path $assets | Out-Null
 
+# 在 256×256 的坐标空间绘制一次，再按 size/256 缩放输出为 PNG 字节数组。
 function New-RoundedIconPng([int]$size) {
     $bmp = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -13,6 +22,7 @@ function New-RoundedIconPng([int]$size) {
     $scale = $size / 256.0
     $g.ScaleTransform($scale, $scale)
 
+    # 圆角方形：四段 90° 圆弧组成 256×256 的 tile。
     $tile = New-Object System.Drawing.Drawing2D.GraphicsPath
     $tile.AddArc(8, 8, 112, 112, 180, 90)
     $tile.AddArc(136, 8, 112, 112, 270, 90)

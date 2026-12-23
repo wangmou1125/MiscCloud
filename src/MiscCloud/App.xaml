@@ -1,7 +1,9 @@
+<!-- 应用级 XAML：仅保留退出策略，服务与窗口都在 App.xaml.cs 的 OnStartup 中创建。 -->
 <Application x:Class="MiscCloud.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
+    <!-- 本应用不使用全局资源字典；主窗口与帮助窗口各自声明局部样式。 -->
     <Application.Resources>
     </Application.Resources>
 </Application>

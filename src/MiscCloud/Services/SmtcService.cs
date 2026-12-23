@@ -6,22 +6,26 @@ using PlaybackStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsS
 namespace MiscCloud.Services;
 
 /// <summary>
-/// Reads and controls the NetEase Cloud Music session exposed by the Windows
-/// System Media Transport Controls (SMTC). All access is through the public
-/// Windows.Media.Control API: no cookies, private APIs, memory reading or injection.
+/// 通过 Windows.Media.Control 的 SMTC 读取并控制网易云音乐。
+/// 只使用公开的 WinRT API（不读 Cookie、不注入、不读内存）；
+/// 因网易云不带时间轴，PollCore 会用 NetEaseElogPositionTracker 补充真实位置。
 /// </summary>
 public sealed class SmtcService : IDisposable
 {
+    // SMTC manager/session 不是线程安全的；Poll、重连和发命令都必须串行。
     private readonly SemaphoreSlim _gate = new(1, 1);
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
+    // _lastGood 用于偶发失败时保留上一帧；连续失败到阈值才向 UI 报告 Error。
     private SmtcSnapshot? _lastGood;
     private string? _cachedTrackKey;
     private byte[]? _cachedCover;
+    // 只在状态签名变化时写日志，避免 400 ms 轮询刷屏。
     private string? _lastLogSignature;
     private int _consecutiveFailures;
     private bool _disposed;
     private readonly NetEaseElogPositionTracker _elogPosition = new();
 
+    /// <summary>取得最新播放快照；调用由 _gate 串行化，取消时不会留下半个状态。</summary>
     public async Task<SmtcSnapshot> PollAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -37,7 +41,7 @@ public sealed class SmtcService : IDisposable
         }
     }
 
-    /// <summary>Throw away the cached manager and ask Windows for a fresh one.</summary>
+    /// <summary>丢弃缓存的 manager、封面和失败计数，重新向 Windows 请求会话管理器并立刻轮询一次。</summary>
     public async Task<SmtcSnapshot> ReconnectAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -58,9 +62,15 @@ public sealed class SmtcService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 单次轮询主体。顺序为：版本检查 → 找网易云会话 → 读媒体属性/播放信息 → 读封面 →
+    /// 读时间轴（没有时读 elog）→ 构建快照 → 去重日志。时间戳取在最早的 await 之前，
+    /// 这样之后的异步等待不会被误算进歌词播放位置。
+    /// </summary>
     private async Task<SmtcSnapshot> PollCoreAsync()
     {
         var now = DateTimeOffset.Now;
+        // elog 的高精度事件时间同样使用系统开机后的毫秒数；和 now 在同一时刻取样以对齐。
         var nowTick = Environment.TickCount64;
 
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763))
@@ -134,6 +144,7 @@ public sealed class SmtcService : IDisposable
             }
 
             var controls = playback.Controls;
+            // 用不可见分隔符拼出稳定 track key，既去重封面也作为歌词/时钟缓存键。
             var trackKey = $"{session.SourceAppUserModelId}\u001f{title}\u001f{artist}\u001f{album}";
             var trackChanged = !string.Equals(trackKey, _cachedTrackKey, StringComparison.Ordinal);
             if (trackChanged)
@@ -150,6 +161,7 @@ public sealed class SmtcService : IDisposable
                 _cachedCover = cover;
 
             var (hasTimeline, position, duration) = ReadTimeline(session);
+            // SMTC 时间轴可用时优先它；否则读 cloudmusic.elog（真实位置包括 seek）。
             var hasElogPosition = false;
             var elogPosition = TimeSpan.Zero;
             if (!hasTimeline)
@@ -190,6 +202,8 @@ public sealed class SmtcService : IDisposable
         }
     }
 
+    // 第一次失败只记录警告并返回上一帧（把 ObservedAt 更新为当前时间），连续三次才报 Error。
+    // 这样短暂的 COM 抖动不会让任务栏闪烁，但持续失败仍能给出可见反馈。
     private SmtcSnapshot HandleFailure(Exception ex)
     {
         _consecutiveFailures++;
@@ -218,6 +232,11 @@ public sealed class SmtcService : IDisposable
         };
     }
 
+    /// <summary>
+    /// 通过 SMTC 提交播放/暂停、上一首或下一首。优先使用明确的 Play/Pause 动词；
+    /// 个别播放器只接受 Toggle，所以失败后再走对应回退。成功时短暂等待让会话状态稳定，
+    /// 随后调用方的 PollAsync 会拿到新快照。
+    /// </summary>
     public async Task<SmtcCommandResult> SendAsync(SmtcAction action, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -275,6 +294,8 @@ public sealed class SmtcService : IDisposable
         }
     }
 
+    // 按 SourceAppUserModelId 中的 cloudmusic / netease / 网易云音乐识别目标会话，
+    // 不依赖中文标题等易变字段。
     private static GlobalSystemMediaTransportControlsSession? FindNetEaseSession(GlobalSystemMediaTransportControlsSessionManager manager)
     {
         foreach (var session in manager.GetSessions())
@@ -288,6 +309,8 @@ public sealed class SmtcService : IDisposable
         return null;
     }
 
+    // 每次轮询都重新读缩略图（很小），调用方按字节比较去重；
+    // 上限 4 MB 防止异常引用耗尽内存，读失败只返回 null。
     private static async Task<byte[]?> TryReadCoverAsync(GlobalSystemMediaTransportControlsSessionMediaProperties media)
     {
         try
@@ -312,6 +335,10 @@ public sealed class SmtcService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 读 SMTC 的 StartTime/EndTime/Position：只有 EndTime &gt; StartTime 才算可用时间轴。
+    /// 网易云当前始终为 0，因此通常返回 false；缺失视为正常情况而非异常。
+    /// </summary>
     private static (bool HasTimeline, TimeSpan Position, TimeSpan Duration) ReadTimeline(GlobalSystemMediaTransportControlsSession session)
     {
         try
@@ -334,6 +361,7 @@ public sealed class SmtcService : IDisposable
         return (false, TimeSpan.Zero, TimeSpan.Zero);
     }
 
+    // 只在状态/曲目/能力/封面长度/时间轴可用性等签名变化时写日志。
     private void LogIfChanged(SmtcSnapshot snapshot)
     {
         var signature = string.Join("|",
@@ -354,6 +382,7 @@ public sealed class SmtcService : IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(SmtcService));
     }
 
+    /// <summary>释放信号量；SmtcSnapshot 不可变，自身不需要锁。</summary>
     public void Dispose()
     {
         if (_disposed) return;
