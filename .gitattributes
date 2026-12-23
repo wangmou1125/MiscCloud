@@ -1,0 +1,12 @@
+# Text files use CRLF on Windows; Markdown/config stay LF.
+* text=auto eol=crlf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.exe binary
+*.zip binary

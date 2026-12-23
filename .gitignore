@@ -1,0 +1,17 @@
+# Build outputs
+bin/
+obj/
+publish/
+dist/
+
+# Editors / local tools
+.vs/
+.idea/
+_tools/
+_scratch/
+*.user
+*.suo
+*.tmp
+*.log
+Thumbs.db
+.DS_Store
