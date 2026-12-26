@@ -19,7 +19,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <!-- 版本号会由 install.ps1 读取并写入卸载登记的 DisplayVersion。 -->
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <AssemblyTitle>MiscCloud 网易云音乐任务栏播控</AssemblyTitle>
     <Product>MiscCloud</Product>
     <Description>在 Windows 任务栏中快捷播控网易云音乐</Description>

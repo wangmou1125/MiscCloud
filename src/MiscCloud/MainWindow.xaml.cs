@@ -278,6 +278,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 所有可视状态都通过这里更新：播放器/空状态、标题、封面、按钮字形、歌词、锁屏代理。
+    /// 网易云进程未运行时整个任务栏区域保持透明，连空状态引导也不显示。
     /// 调用方保证在 UI 线程执行。
     /// </summary>
     private void ApplySnapshot(SmtcSnapshot snapshot)
@@ -287,7 +288,18 @@ public partial class MainWindow : Window
         UpdatePlaybackClock(snapshot);
         UpdateLyricsForSnapshot(snapshot);
 
-        if (snapshot.HasTrack)
+        if (!snapshot.NetEaseProcessRunning)
+        {
+            // 用户要求：只在检测到网易云进程时显示。未启动时不显示任何空状态 / 图片 / 按钮，
+            // 只保留宿主分配的透明区域。下一次快照检测到进程后会自动恢复显示，无需重启 MiscCloud。
+            PlayerView.Visibility = Visibility.Collapsed;
+            EmptyView.Visibility = Visibility.Collapsed;
+            ClearCover();
+            _feedbackTimer.Stop();
+            _feedbackText = null;
+            UpdatePlaybackChrome(false);
+        }
+        else if (snapshot.HasTrack)
         {
             PlayerView.Visibility = Visibility.Visible;
             EmptyView.Visibility = Visibility.Collapsed;
@@ -305,6 +317,7 @@ public partial class MainWindow : Window
         }
         else
         {
+            // 网易云已启动但还没有可播控曲目：才显示连接中 / SMTC 未开启等引导。
             PlayerView.Visibility = Visibility.Collapsed;
             EmptyView.Visibility = Visibility.Visible;
             ClearCover();
@@ -567,21 +580,16 @@ public partial class MainWindow : Window
         peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
-    /// <summary>没有可播控曲目时，根据“无会话/无进程/错误/不支持”选择差异化引导文案与动作。</summary>
+    /// <summary>网易云已启动但没有可播控曲目时，按 SMTC 状态选择差异化引导文案与动作。</summary>
     private void ConfigureEmptyState(SmtcSnapshot snapshot)
     {
-        var running = snapshot.NetEaseProcessRunning;
+        // 未检测到网易云进程的状态在 ApplySnapshot 里已整块隐藏，不会走到这里。
         switch (snapshot.State)
         {
-            case SmtcState.NoSession when running:
+            case SmtcState.NoSession:
                 EmptyTitleText.Text = "未收到网易云音乐的播放信息";
                 EmptySubtitleText.Text = "播放歌曲，并确认已开启 SMTC";
                 SetEmptyAction("开启方法", visible: true);
-                break;
-            case SmtcState.NoSession:
-                EmptyTitleText.Text = "网易云音乐未在播放";
-                EmptySubtitleText.Text = "打开客户端，播放任意歌曲";
-                SetEmptyAction("打开网易云音乐", visible: true);
                 break;
             case SmtcState.Error:
                 EmptyTitleText.Text = "系统媒体会话暂不可用";
@@ -611,10 +619,10 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(EmptyActionButton, text);
     }
 
-    // 仅当有曲目且没有待处理命令时，才按 SMTC 报告的能力启用按钮。
+    // 仅当网易云在运行、有曲目且没有待处理命令时，才按 SMTC 报告的能力启用按钮。
     private void UpdateControlAvailability()
     {
-        var has = _snapshot.HasTrack && !_commandPending;
+        var has = _snapshot.NetEaseProcessRunning && _snapshot.HasTrack && !_commandPending;
         PrevButton.IsEnabled = has && _snapshot.CanPrevious;
         NextButton.IsEnabled = has && _snapshot.CanNext;
         PlayPauseButton.IsEnabled = has && _snapshot.CanTogglePlayPause;
@@ -793,25 +801,14 @@ public partial class MainWindow : Window
     {
         if (_isClosed) return;
 
+        // “打开网易云音乐”按钮文案已移除：进程未启动时整块隐藏，不再提供任务栏里的启动按钮。
         switch (_snapshot.State)
         {
             case SmtcState.Error:
                 await ReconnectAsync();
                 break;
-            case SmtcState.NoSession when _snapshot.NetEaseProcessRunning:
-                HelpRequested?.Invoke(this, EventArgs.Empty);
-                break;
             case SmtcState.NoSession:
-                if (NetEaseLauncher.OpenOrActivate())
-                {
-                    EmptySubtitleText.Text = "启动后请播放一首歌";
-                    EmptyActionButton.IsEnabled = false;
-                }
-                else
-                {
-                    MessageBox.Show("没能打开网易云音乐。\n\n请从开始菜单手动启动客户端，或确认已安装网易云音乐。",
-                        "MiscCloud", MessageBoxButton.OK, MessageBoxImage.Warning);
-                }
+                HelpRequested?.Invoke(this, EventArgs.Empty);
                 break;
         }
     }

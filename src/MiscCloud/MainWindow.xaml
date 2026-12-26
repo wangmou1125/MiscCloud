@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
   MainWindow.xaml — 任务栏透明播控界面。
-  PlayerView 展示正在播放；EmptyView 展示连接中/空状态。
+  PlayerView 展示正在播放；EmptyView 只在网易云进程启动但没有可播控曲目时显示。
+  网易云进程未启动时两者都 Collapsed，整个任务栏区域保持透明。
   带 x:Name 的控件、DynamicResource 画刷和事件都由 MainWindow.xaml.cs 驱动；
   实际尺寸由 TaskbarContentHost 根据任务栏占位动态决定。
 -->
@@ -307,8 +308,8 @@
           </StackPanel>
         </Grid>
 
-        <!-- 空状态：连接中、等待 SMTC、未启动网易云或出错的引导。 -->
-        <Grid x:Name="EmptyView" Margin="9,0,11,0">
+        <!-- 空状态：网易云已启动但尚未有可播控曲目时，展示连接中、等待 SMTC 或出错引导。 -->
+        <Grid x:Name="EmptyView" Margin="9,0,11,0" Visibility="Collapsed">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />

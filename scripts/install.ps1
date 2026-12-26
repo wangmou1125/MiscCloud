@@ -181,7 +181,7 @@ Set-ItemProperty -Path $settingsKey -Name InstallDir -Value $destDir
 $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $uninstallScript = Join-Path $destDir 'uninstall.ps1'
 $uninstallCommand = '"' + $psExe + '" -NoProfile -ExecutionPolicy Bypass -File "' + $uninstallScript + '"'
-$version = '1.0.0'
+$version = '1.0.1'
 try {
     $pv = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dest).ProductVersion
     if (-not [string]::IsNullOrWhiteSpace($pv)) { $version = ($pv -split '\+')[0] }
